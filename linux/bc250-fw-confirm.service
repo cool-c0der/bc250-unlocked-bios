@@ -1,0 +1,11 @@
+[Unit]
+Description=Confirm a good boot to the BC-250 firmware drivers
+After=multi-user.target
+ConditionPathExists=/sys/firmware/efi/efivars
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bc250-fw-confirm
+
+[Install]
+WantedBy=multi-user.target

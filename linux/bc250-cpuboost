@@ -1,0 +1,59 @@
+#!/bin/bash
+# bc250-cpuboost: choose the CPU overclock the BC-250 firmware applies at boot.
+#
+# The firmware driver BC250CpuBoost raises the processor's maximum frequency once per
+# boot. Without a stored value it uses its built-in one. This tool stores or removes
+# that value (EFI variable BC250CpuBoostMhz); it takes effect at the next boot.
+#
+# Usage: bc250-cpuboost            show the stored value and what this boot did
+#        bc250-cpuboost MHZ        store a frequency, 3500 to 3800
+#        bc250-cpuboost off        store 0: the next boots stay stock
+#        bc250-cpuboost default    remove the stored value: the firmware uses its own
+set -u
+VARS=/sys/firmware/efi/efivars
+GUID=5e0c7b1a-93d4-4c2e-a6f8-1d7b42c9e350
+VAR=$VARS/BC250CpuBoostMhz-$GUID
+RESULT=$VARS/BC250CpuBoostResult-$GUID
+MIN=3500
+MAX=3800
+
+u32() { od -An -tu4 -j"$2" -N4 "$1" | tr -d ' '; }
+
+show() {
+  if [ -e "$VAR" ]; then echo "stored: $(u32 "$VAR" 4) MHz (0 = stock)"; else echo "stored: nothing, firmware uses its built-in value"; fi
+  if [ -e "$RESULT" ]; then
+    stage=$(u32 "$RESULT" 4); mhz=$(u32 "$RESULT" 12)
+    case "$stage" in
+      100) echo "this boot: limit raised to $mhz MHz" ;;
+      1) echo "this boot: stock, the driver is switched off" ;;
+      2 | 3) echo "this boot: stock, the driver is blocked after an unconfirmed boot" ;;
+      5) echo "this boot: stock, the stored value is 0" ;;
+      6) echo "this boot: stock, the stored value $mhz is not allowed" ;;
+      *) echo "this boot: stock, driver stage $stage" ;;
+    esac
+  else
+    echo "this boot: the firmware driver did not run"
+  fi
+}
+
+store() {  # store MHZ
+  local value=$1 hex
+  hex=$(printf '%08x' "$value")
+  [ -e "$VAR" ] && chattr -i "$VAR" 2>/dev/null
+  printf '\x07\x00\x00\x00'"\\x${hex:6:2}\\x${hex:4:2}\\x${hex:2:2}\\x${hex:0:2}" > "$VAR" ||
+    { echo "error: the value could not be stored" >&2; exit 1; }
+}
+
+case "${1:-show}" in
+  show) show ;;
+  off) store 0; show ;;
+  default)
+    if [ -e "$VAR" ]; then chattr -i "$VAR" 2>/dev/null; unlink "$VAR" || { echo "error: could not remove the value" >&2; exit 1; }; fi
+    show
+    ;;
+  *[!0-9]* | '') sed -n '2,12p' "$0" >&2; exit 2 ;;
+  *)
+    if [ "$1" -lt "$MIN" ] || [ "$1" -gt "$MAX" ]; then echo "error: choose $MIN to $MAX MHz" >&2; exit 2; fi
+    store "$1"; show
+    ;;
+esac

@@ -1,0 +1,64 @@
+#!/bin/bash
+# bc250-fw-confirm: tell the BC-250 firmware drivers that this boot was good.
+#
+# Each of our firmware drivers has a one-byte safety switch (EFI variable BC250*State):
+# 0 = off, 1 = armed, 2 = tripped for this boot, 3 = blocked after an unconfirmed boot.
+# A driver trips its switch before it does anything. This runs once the system is up and
+# re-arms every tripped switch, so the driver runs again on the next boot. A blocked switch
+# means a boot with the driver active never got this far. That also happens after a visit to
+# the BIOS setup screen, so a blocked switch is armed again once automatically; if the very
+# next try is not confirmed either, it stays blocked until "rearm".
+#
+# Usage: bc250-fw-confirm          confirm this boot (run by bc250-fw-confirm.service)
+#        bc250-fw-confirm status   show every switch without changing it
+#        bc250-fw-confirm rearm    arm every switch again, including blocked and off ones
+#        bc250-fw-confirm off      switch every driver off
+set -u
+VARS=/sys/firmware/efi/efivars
+GUID=5e0c7b1a-93d4-4c2e-a6f8-1d7b42c9e350
+NOTES=/var/lib/bc250-fw-confirm
+MODE=${1:-confirm}
+case "$MODE" in confirm | status | rearm | off) ;; *) sed -n '2,13p' "$0" >&2; exit 2 ;; esac
+
+write_state() {  # write_state VAR VALUE
+  chattr -i "$1" 2>/dev/null
+  printf '\x07\x00\x00\x00'"\\x0$2" > "$1"
+}
+shopt -s nullglob
+found=0
+for var in "$VARS"/BC250*State-"$GUID"; do
+  found=1
+  name=$(basename "$var" "-$GUID")
+  state=$(od -An -tu1 -j4 -N1 "$var" | tr -d ' ')
+  if [ "$MODE" = rearm ] || [ "$MODE" = off ]; then
+    value=1; [ "$MODE" = off ] && value=0
+    write_state "$var" "$value" || { echo "$name: could not be changed" >&2; exit 1; }
+    [ -e "$NOTES/$name.retried" ] && unlink "$NOTES/$name.retried"
+    state=$value
+  fi
+  case "$state" in
+    0) echo "$name: off" ;;
+    1) echo "$name: armed" ;;
+    2)
+      if [ "$MODE" = status ]; then
+        echo "$name: tripped (not confirmed yet)"
+      elif write_state "$var" 1; then
+        [ -e "$NOTES/$name.retried" ] && unlink "$NOTES/$name.retried"
+        echo "$name: boot confirmed, armed again"
+      else
+        echo "$name: could not re-arm" >&2
+        exit 1
+      fi
+      ;;
+    3)
+      if [ "$MODE" = confirm ] && [ ! -e "$NOTES/$name.retried" ] && mkdir -p "$NOTES" &&
+        date > "$NOTES/$name.retried" && write_state "$var" 1; then
+        echo "$name: was blocked after an unconfirmed boot, armed again for one more try"
+      else
+        echo "$name: BLOCKED after an unconfirmed boot; run 'bc250-fw-confirm rearm' to try again"
+      fi
+      ;;
+    *) echo "$name: unknown state '$state', left alone" >&2 ;;
+  esac
+done
+[ "$found" = 1 ] || echo "no firmware driver switches found"
